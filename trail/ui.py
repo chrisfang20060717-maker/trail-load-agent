@@ -73,7 +73,8 @@ def plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_ra
     errs += validate_trip(trip)
     if errs:
         msg = "### 請先修正輸入\n" + "\n".join(f"- {e}" for e in errs)
-        return msg, None, None, "", "", ""
+        empty = pd.DataFrame(columns=["日", "路段", "里程 km", "爬升 m", "時間 h", "熱量 kcal", "需水 L", "背包 kg"])
+        return msg, empty, gr_update(value=None), "", "", ""
     if mode.startswith("Agent") and (api_key or _client):
         out = run_agent(trip, api_key=api_key, note=note or "", client=_client)
     else:

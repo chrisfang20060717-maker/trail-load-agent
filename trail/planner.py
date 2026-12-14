@@ -74,8 +74,11 @@ def parse_segments(text: str) -> tuple:
         try:
             if len(cols) < 4:
                 raise ValueError("欄位不足，至少要有 日,路段,里程,爬升")
-            day, name, dist, asc = int(cols[0]), cols[1], float(cols[2]), float(cols[3])
-            desc = float(cols[4]) if len(cols) > 4 and cols[4] else 0.0
+            try:
+                day, name, dist, asc = int(cols[0]), cols[1], float(cols[2]), float(cols[3])
+                desc = float(cols[4]) if len(cols) > 4 and cols[4] else 0.0
+            except ValueError:
+                raise ValueError("日、里程、爬升、下降要填阿拉伯數字（例如 8.5）")
             light = len(cols) > 5 and cols[5].lower() in YES
             refill = len(cols) > 6 and cols[6].lower() in YES
             if day < 1 or dist <= 0 or dist > 60 or asc < 0 or asc > 3000 or desc < 0:
@@ -85,7 +88,7 @@ def parse_segments(text: str) -> tuple:
             errors.append(f"第 {i} 行「{line}」：{e}")
     days = sorted({s.day for s in segs})
     if days and days != list(range(1, days[-1] + 1)):
-        errors.append(f"天數不連續：{days}")
+        errors.append(f"天數要從第 1 天開始連續編號，目前讀到的天數：{days}")
     return segs, errors
 
 

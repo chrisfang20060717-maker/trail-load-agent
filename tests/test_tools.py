@@ -119,7 +119,8 @@ def test_no_refill_means_carry_all_day():
 def test_parse_errors_are_reported_not_crashing():
     segs, errs = parse_segments("1,A,abc,100\n1,B,5\n3,C,5,100")
     assert len(segs) == 1
-    assert any("欄位不足" in e for e in errs) and any("天數不連續" in e for e in errs)
+    assert any("欄位不足" in e for e in errs) and any("連續編號" in e for e in errs)
+    assert any("阿拉伯數字" in e for e in errs)
 
 
 def test_validate_trip_ranges():

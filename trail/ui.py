@@ -124,8 +124,8 @@ def build_ui(default_key: str = "", _client=None):
                 status = gr.Markdown(elem_classes="status-box")
                 table = gr.Dataframe(label="每日表格", wrap=True)
                 chart = gr.LinePlot(x="路段", y="公斤", color="項目", tooltip=["路段", "公斤", "項目"],
-                                    title="背包重量變化（出發時最重、逐日變輕）", label="背包重量變化",
-                                    x_label_angle=-20, height=320)
+                                    title="背包重量變化：藍線＝出發時背包重量，橘線＝體重門檻", label="背包重量變化",
+                                    x_label_angle=-20, height=360)
                 expl = gr.Markdown(label="LLM 白話解說")
                 with gr.Accordion("Agent 呼叫了哪些工具", open=True):
                     log = gr.Textbox(lines=12, show_label=False)

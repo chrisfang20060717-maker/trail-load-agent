@@ -1,0 +1,4 @@
+google-genai==3.9.0
+gradio==6.33.0
+pandas
+httpx

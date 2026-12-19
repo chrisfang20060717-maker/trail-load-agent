@@ -16,9 +16,10 @@ def _text_of(content):
 
 
 class FakeGemini:
-    def __init__(self, behavior="good", missing_model=None):
+    def __init__(self, behavior="good", missing_model=None, busy=None):
         self.behavior = behavior
         self.missing_model = missing_model      # 模擬「這個模型名稱不存在」
+        self.busy = dict(busy or {})            # 模擬「模型忙碌」：{模型名稱: 前幾次回 503}
         self.requests = 0
 
     # ---- 解析 SDK 送來的對話 ----
@@ -109,6 +110,10 @@ class FakeGemini:
         self.requests += 1
         if self.missing_model and self.missing_model in request.url.path:
             return httpx.Response(404, json={"error": {"code": 404, "message": f"models/{self.missing_model} is not found", "status": "NOT_FOUND"}})
+        for name, left in self.busy.items():
+            if name in request.url.path and left > 0:
+                self.busy[name] = left - 1
+                return httpx.Response(503, json={"error": {"code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE"}})
         body = json.loads(request.content)
         name, payload = self._next(self._state(body))
         part = {"text": payload} if name is None else {"functionCall": {"name": name, "args": payload}}

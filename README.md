@@ -22,7 +22,7 @@
 | `trail/planner.py` | 行程解析、計算模式、背包重量變化、Agent 檢核 |
 | `trail/agent.py` | Gemini Agent（系統提示詞、工具紀錄、檢核、修正、備援） |
 | `trail/ui.py` | Gradio 介面 |
-| `tests/` | 28 個自動測試，含「假 Gemini 伺服器」 |
+| `tests/` | 30 個自動測試，含「假 Gemini 伺服器」 |
 | `docs/sources.md` | 每個參數的來源 |
 | `docs/dev-log.md` | 開發與調整紀錄 |
 

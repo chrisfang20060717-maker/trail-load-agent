@@ -37,7 +37,7 @@ def _status_md(out: dict, trip: Trip) -> str:
     r = out["result"]
     w = r["worst"]
     color = LEVEL_COLOR.get(w["level"], "#333") if w else "#333"
-    lines = [f"**執行方式：** {out['mode']}" + (f"（模型 `{out['model']}`）" if out.get("model") else "")]
+    lines = [f"**執行方式：** {out['mode']}" + (f"（{out.get('provider', '')} `{out['model']}`）" if out.get("model") else "")]
     if w:
         lines.append(f"<span style='color:{color};font-size:1.25em;font-weight:700'>"
                      f"最重時刻：{w['label']}｜{w['total_kg']} kg｜占體重 {w['ratio_pct']}｜{w['level']}</span>")
@@ -65,7 +65,7 @@ def _checks_md(out: dict) -> str:
 
 
 def plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_rate, kcal_per_g, limit_pct,
-         fuel_kg, light_pack_kg, _client=None, progress=None):
+         fuel_kg, light_pack_kg, _client=None, progress=None, provider="Gemini"):
     segs, errs = parse_segments(seg_text)
     trip = Trip(body_kg=float(body_kg or 0), gear_text=gear_text or "", segments=segs, fuel_kg=float(fuel_kg),
                 light_pack_kg=float(light_pack_kg), k=float(k), terrain=float(terrain), water_rate=float(water_rate),
@@ -76,12 +76,13 @@ def plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_ra
         empty = pd.DataFrame(columns=["日", "路段", "里程 km", "爬升 m", "時間 h", "熱量 kcal", "需水 L", "背包 kg"])
         return msg, empty, gr_update(value=None), "", "", ""
     if mode.startswith("Agent") and (api_key or _client):
-        def step(n, name):                           # 讓畫面顯示 Gemini 正在呼叫第幾個工具，而不是只有轉圈圈
+        def step(n, name):                           # 讓畫面顯示 LLM 正在呼叫第幾個工具，而不是只有轉圈圈
             if progress is not None:
-                progress(min(n / 18, 0.95), desc=f"Gemini 規劃中：第 {n} 次工具呼叫（{name}）")
+                progress(min(n / 18, 0.95), desc=f"{provider} 規劃中：第 {n} 次工具呼叫（{name}）")
         if progress is not None:
-            progress(0.02, desc="正在連線 Gemini…")
-        out = run_agent(trip, api_key=api_key, note=note or "", client=_client, on_step=step)
+            progress(0.02, desc=f"正在連線 {provider}…")
+        out = run_agent(trip, api_key=(api_key or "").strip(), note=note or "", client=_client, on_step=step,
+                        provider=provider.lower())
     else:
         log = []
         def call(name, f, **kw):
@@ -89,28 +90,32 @@ def plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_ra
             log.append({"tool": name, "args": kw, "result": res})
             return res
         res = run_plan(trip, call)
-        why = "計算模式（不用 LLM）" if not mode.startswith("Agent") else "計算模式（沒有填 Gemini API 金鑰）"
+        why = "計算模式（不用 LLM）" if not mode.startswith("Agent") else "計算模式（沒有填 API 金鑰）"
         out = {"mode": why, "model": None, "result": res, "log": log, "explanation": "", "checks": [], "notes": []}
     table = pd.DataFrame(out["result"]["rows"])
     cdf = _chart_df(trip, out["result"])
     ymax = float(cdf["公斤"].max()) * 1.15
     chart = gr_update(value=cdf, y_lim=[0, round(ymax + 0.5)])
-    expl = out["explanation"] or "（計算模式沒有 LLM 解說。切換到 Agent 模式並填入 Gemini API 金鑰，就會由 Gemini 自己選工具並用白話解說。）"
+    expl = out["explanation"] or "（計算模式沒有 LLM 解說。切換到 Agent 模式並填入 Groq 或 Gemini 的 API 金鑰，就會由 LLM 自己選工具並用白話解說。）"
     return (_status_md(out, trip), table, chart, expl,
             log_as_text(out["log"]), _checks_md(out))
 
 
-def build_ui(default_key: str = "", _client=None):
+def build_ui(default_key: str = "", _client=None, default_keys=None):
+    """default_keys：{"groq": 金鑰, "gemini": 金鑰}；有 Groq 金鑰就預設用 Groq。"""
     import gradio as gr
 
     with gr.Blocks(title="山行配重官") as demo:
         gr.Markdown("# ⛰️ 山行配重官\n百岳健行配重與補給規劃 Agent：輸入路線和裝備，算出每天要帶多少水、多少食物，背包太重會發出警示。")
         with gr.Row():
             with gr.Column(scale=4):
-                mode = gr.Radio(["Agent 模式（Gemini 自己選工具）", "計算模式（不用 LLM）"],
-                                value="Agent 模式（Gemini 自己選工具）", label="執行方式")
-                api_key = gr.Textbox(value=default_key, type="password", label="Gemini API 金鑰",
-                                     placeholder="在 Colab 的「密鑰」設定 GEMINI_API_KEY 會自動帶入")
+                keys = {"groq": "", "gemini": default_key or "", **(default_keys or {})}
+                first = "Groq" if keys.get("groq") else "Gemini"
+                mode = gr.Radio(["Agent 模式（LLM 自己選工具）", "計算模式（不用 LLM）"],
+                                value="Agent 模式（LLM 自己選工具）", label="執行方式")
+                provider = gr.Radio(["Groq", "Gemini"], value=first, label="模型供應商")
+                api_key = gr.Textbox(value=keys.get(first.lower(), ""), type="password", label="API 金鑰",
+                                     placeholder="在 Colab 的「密鑰」設定 GROQ_API_KEY 或 GEMINI_API_KEY 會自動帶入")
                 preset = gr.Dropdown(list(PRESETS), value=list(PRESETS)[0], label="路線範本")
                 body = gr.Number(value=65, label="體重（kg）")
                 segs = gr.Textbox(value=YUSHAN_SEGMENTS, lines=6, label="行程表（日,路段,里程km,爬升m,下降m,輕裝,出發前可補水）")
@@ -139,11 +144,12 @@ def build_ui(default_key: str = "", _client=None):
 
         preset.change(lambda p: PRESETS[p], preset, segs)
         def on_click(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_rate, kcal_per_g,
-                     limit_pct, fuel_kg, light_pack_kg, progress=gr.Progress()):
+                     limit_pct, fuel_kg, light_pack_kg, prov, progress=gr.Progress()):
             return plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_rate, kcal_per_g,
-                        limit_pct, fuel_kg, light_pack_kg, _client=_client, progress=progress)
+                        limit_pct, fuel_kg, light_pack_kg, _client=_client, progress=progress, provider=prov)
 
+        provider.change(lambda p: keys.get(p.lower(), ""), provider, api_key)
         btn.click(on_click,
-                  [api_key, mode, body, segs, gear, note, k, terrain, water, density, limit, fuel, light],
+                  [api_key, mode, body, segs, gear, note, k, terrain, water, density, limit, fuel, light, provider],
                   [status, table, chart, expl, log, checks])
     return demo, CSS

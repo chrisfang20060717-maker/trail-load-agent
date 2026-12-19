@@ -16,10 +16,12 @@ def _text_of(content):
 
 
 class FakeGemini:
-    def __init__(self, behavior="good", missing_model=None, busy=None):
+    def __init__(self, behavior="good", missing_model=None, busy=None, fail_after=None, fail_code=503):
         self.behavior = behavior
         self.missing_model = missing_model      # 模擬「這個模型名稱不存在」
         self.busy = dict(busy or {})            # 模擬「模型忙碌」：{模型名稱: 前幾次回 503}
+        self.fail_after = fail_after            # 模擬「規劃到一半開始一直失敗」：第幾個請求之後都失敗
+        self.fail_code = fail_code
         self.requests = 0
 
     # ---- 解析 SDK 送來的對話 ----
@@ -110,18 +112,28 @@ class FakeGemini:
         self.requests += 1
         if self.missing_model and self.missing_model in request.url.path:
             return httpx.Response(404, json={"error": {"code": 404, "message": f"models/{self.missing_model} is not found", "status": "NOT_FOUND"}})
+        if self.fail_after is not None and self.requests > self.fail_after:
+            status = {429: "RESOURCE_EXHAUSTED", 503: "UNAVAILABLE", 400: "INVALID_ARGUMENT"}[self.fail_code]
+            msg = "API key not valid. Please pass a valid API key." if self.fail_code == 400 else "busy"
+            return httpx.Response(self.fail_code, json={"error": {"code": self.fail_code, "message": msg, "status": status}})
         for name, left in self.busy.items():
             if name in request.url.path and left > 0:
                 self.busy[name] = left - 1
                 return httpx.Response(503, json={"error": {"code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE"}})
         body = json.loads(request.content)
-        name, payload = self._next(self._state(body))
+        if "體重：" not in _text_of(body["contents"][0]):       # 測試金鑰用的小請求
+            name, payload = None, "OK"
+        else:
+            name, payload = self._next(self._state(body))
         part = {"text": payload} if name is None else {"functionCall": {"name": name, "args": payload}}
         return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}],
                                          "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2}})
 
-    def client(self):
+    def client(self, retry=False):
+        """retry=True：和正式版一樣讓 SDK 自動重試 429／503（等待時間縮短，測試才不會慢）。"""
         from google import genai
         from google.genai import types
+        opts = types.HttpRetryOptions(attempts=3, initial_delay=0.01, max_delay=0.02, jitter=0,
+                                      http_status_codes=[429, 503]) if retry else None
         return genai.Client(api_key="fake-key", http_options=types.HttpOptions(
-            httpx_client=httpx.Client(transport=httpx.MockTransport(self.handler))))
+            retry_options=opts, httpx_client=httpx.Client(transport=httpx.MockTransport(self.handler))))

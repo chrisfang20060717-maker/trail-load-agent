@@ -65,7 +65,7 @@ def _checks_md(out: dict) -> str:
 
 
 def plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_rate, kcal_per_g, limit_pct,
-         fuel_kg, light_pack_kg, _client=None):
+         fuel_kg, light_pack_kg, _client=None, progress=None):
     segs, errs = parse_segments(seg_text)
     trip = Trip(body_kg=float(body_kg or 0), gear_text=gear_text or "", segments=segs, fuel_kg=float(fuel_kg),
                 light_pack_kg=float(light_pack_kg), k=float(k), terrain=float(terrain), water_rate=float(water_rate),
@@ -76,7 +76,12 @@ def plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_ra
         empty = pd.DataFrame(columns=["日", "路段", "里程 km", "爬升 m", "時間 h", "熱量 kcal", "需水 L", "背包 kg"])
         return msg, empty, gr_update(value=None), "", "", ""
     if mode.startswith("Agent") and (api_key or _client):
-        out = run_agent(trip, api_key=api_key, note=note or "", client=_client)
+        def step(n, name):                           # 讓畫面顯示 Gemini 正在呼叫第幾個工具，而不是只有轉圈圈
+            if progress is not None:
+                progress(min(n / 18, 0.95), desc=f"Gemini 規劃中：第 {n} 次工具呼叫（{name}）")
+        if progress is not None:
+            progress(0.02, desc="正在連線 Gemini…")
+        out = run_agent(trip, api_key=api_key, note=note or "", client=_client, on_step=step)
     else:
         log = []
         def call(name, f, **kw):
@@ -133,7 +138,12 @@ def build_ui(default_key: str = "", _client=None):
                     checks = gr.Markdown()
 
         preset.change(lambda p: PRESETS[p], preset, segs)
-        btn.click(lambda *a: plan(*a, _client=_client),
+        def on_click(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_rate, kcal_per_g,
+                     limit_pct, fuel_kg, light_pack_kg, progress=gr.Progress()):
+            return plan(api_key, mode, body_kg, seg_text, gear_text, note, k, terrain, water_rate, kcal_per_g,
+                        limit_pct, fuel_kg, light_pack_kg, _client=_client, progress=progress)
+
+        btn.click(on_click,
                   [api_key, mode, body, segs, gear, note, k, terrain, water, density, limit, fuel, light],
                   [status, table, chart, expl, log, checks])
     return demo, CSS

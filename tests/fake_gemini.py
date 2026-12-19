@@ -25,9 +25,8 @@ class FakeGemini:
         self.requests = 0
 
     # ---- 解析 SDK 送來的對話 ----
-    def _state(self, body):
-        contents = body["contents"]
-        first = _text_of(contents[0])
+    @staticmethod
+    def _trip_from(first):
         body_kg = float(re.search(r"體重：([\d.]+)", first).group(1))
         fuel = float(re.search(r"燃料：([\d.]+)", first).group(1))
         light_pack = float(re.search(r"輕裝包：([\d.]+)", first).group(1))
@@ -35,6 +34,11 @@ class FakeGemini:
         rows = first.split("輕裝 | 出發前可補水）：\n")[1].split("\n請依規則")[0].split("\n使用者補充")[0]
         seg_text = "\n".join(",".join(c.strip() for c in r.split("|")) for r in rows.splitlines())
         segs, _ = parse_segments(seg_text)
+        return dict(body_kg=body_kg, fuel=fuel, light=light_pack, gear=gear, segs=segs)
+
+    def _state(self, body):
+        contents = body["contents"]
+        st = self._trip_from(_text_of(contents[0]))
         results = []                                           # (name, args, result) 依時間排序
         pending = {}
         for c in contents:
@@ -48,7 +52,7 @@ class FakeGemini:
                     args = pending.get(fr["name"], [{}]).pop(0)
                     results.append((fr["name"], args, r))
         fix_round = any("程式檢核發現" in _text_of(c) for c in contents if c.get("role") == "user")
-        return dict(body_kg=body_kg, fuel=fuel, light=light_pack, gear=gear, segs=segs, results=results, fix=fix_round)
+        return dict(st, results=results, fix=fix_round)
 
     def _next(self, st):
         R = st["results"]
@@ -137,3 +141,56 @@ class FakeGemini:
                                       http_status_codes=[429, 503]) if retry else None
         return genai.Client(api_key="fake-key", http_options=types.HttpOptions(
             retry_options=opts, httpx_client=httpx.Client(transport=httpx.MockTransport(self.handler))))
+
+
+class FakeGroq(FakeGemini):
+    """假的 Groq 伺服器（OpenAI 相容格式），用同一套「照規則走」的邏輯回應，測試真正的 groq SDK 流程。"""
+
+    def _state_openai(self, body):
+        msgs = body["messages"]
+        first = next(m["content"] for m in msgs if m["role"] == "user")
+        st = self._trip_from(first)
+        calls, results = {}, []
+        for m in msgs:
+            for c in m.get("tool_calls") or []:
+                calls[c["id"]] = (c["function"]["name"], json.loads(c["function"]["arguments"]))
+            if m["role"] == "tool":
+                name, args = calls[m["tool_call_id"]]
+                results.append((name, args, json.loads(m["content"])))
+        fix = any(m["role"] == "user" and "程式檢核發現" in m["content"] for m in msgs)
+        return dict(st, results=results, fix=fix)
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests += 1
+        body = json.loads(request.content)
+        model = body.get("model", "")
+        if self.fail_after is not None and self.requests > self.fail_after:
+            code = 401 if self.fail_code == 400 else self.fail_code
+            msg = "Invalid API Key" if code == 401 else "busy"
+            return httpx.Response(code, json={"error": {"message": msg, "type": "invalid_request_error"}})
+        if self.missing_model and self.missing_model == model:
+            return httpx.Response(404, json={"error": {"message": f"The model `{model}` does not exist",
+                                                       "type": "invalid_request_error", "code": "model_not_found"}})
+        for name, left in self.busy.items():
+            if name == model and left > 0:
+                self.busy[name] = left - 1
+                return httpx.Response(503, json={"error": {"message": "Service Unavailable", "type": "internal_server_error"}})
+        if not body.get("tools"):                                   # 測試金鑰用的小請求
+            msg = {"role": "assistant", "content": "OK"}
+        else:
+            name, payload = self._next(self._state_openai(body))
+            if name is None:
+                msg = {"role": "assistant", "content": payload}
+            else:
+                msg = {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": f"call_{self.requests}", "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(payload, ensure_ascii=False)}}]}
+        return httpx.Response(200, json={
+            "id": f"chatcmpl-{self.requests}", "object": "chat.completion", "created": 0, "model": model,
+            "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+
+    def client(self, retry=False):
+        from groq import Groq
+        return Groq(api_key="fake-key", max_retries=3 if retry else 0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(self.handler)))

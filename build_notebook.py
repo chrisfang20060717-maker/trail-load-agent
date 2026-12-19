@@ -64,6 +64,15 @@ print("已讀到金鑰" if GEMINI_API_KEY else "沒有金鑰：只能用計算�
     md("## 6. Gradio 介面（`trail/ui.py`）"),
     module_cell("trail/ui.py"),
     code("open('trail/__init__.py', 'w').close()"),
+    md("### 先測試 Gemini 金鑰（幾秒內完成）\n只送一個很小的請求。不能用時會說明原因：金鑰錯誤、免費額度用完，或模型忙碌。"),
+    code("""
+from trail.agent import check_key
+if GEMINI_API_KEY:
+    r = check_key(GEMINI_API_KEY)
+    print(("✅ " if r["ok"] else "❌ ") + r["message"], f"（{r['seconds']} 秒）")
+else:
+    print("沒有金鑰：只能用計算模式")
+"""),
     md("## 7. 驗證：重現提案的手算（玉山第 1 天）\n提案條件：8.5 km、爬升 800 m、體重 65 kg、背 10.7 kg、k = 1.5、η = 1.2 → 手算 4.5 h、1,149 kcal。"),
     code("""
 from trail.tools import estimate_time, estimate_energy
@@ -107,7 +116,8 @@ from trail.agent import run_agent, log_as_text
 if not GEMINI_API_KEY:
     print("沒有金鑰：跳過 Agent 模式（在「密鑰」設定 GEMINI_API_KEY 後重新執行第 2 格和這一格）")
 else:
-    out = run_agent(trip, api_key=GEMINI_API_KEY, note="第二天想輕裝攻頂，再回排雲拿大背包下山")
+    out = run_agent(trip, api_key=GEMINI_API_KEY, note="第二天想輕裝攻頂，再回排雲拿大背包下山",
+                    on_step=lambda n, name: print(f"  第 {n} 次工具呼叫：{name}", flush=True))
     print("執行方式：", out["mode"], "｜模型：", out["model"])
     print("\\n【Agent 呼叫的工具】\\n" + log_as_text(out["log"]))
     print("\\n【程式檢核】"); [print(("✅ " if ok else "❌ ") + m) for ok, m in out["checks"]]

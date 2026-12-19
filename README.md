@@ -6,12 +6,12 @@
 
 ## 架構
 ```
-使用者（Gradio 表單）──► Gemini Agent ──► 6 個 Python 工具 ──► 程式檢核 ──► 每日表格／重量變化圖／警示／白話解說
-                          │ 自己決定呼叫哪個工具        ▲            │ 沒通過：請 Gemini 修正一次
+使用者（Gradio 表單）──► LLM Agent ──► 6 個 Python 工具 ──► 程式檢核 ──► 每日表格／重量變化圖／警示／白話解說
+                          │ 自己決定呼叫哪個工具        ▲            │ 沒通過：請 LLM 修正一次
                           └──────── 工具結果回傳 ───────┘            └ 再不過：改用固定流程（計算模式）
 ```
-- **模型**：Google Gemini Flash（`google-genai` SDK 的 function calling，自動依序嘗試 gemini-3.8 / 3.6 / 3.5 / 2.5 Flash）
-- **分工**：Gemini 理解需求、選工具、填參數、解說；數字一律由 Python 工具計算
+- **模型**：可選 Groq（OpenAI 相容的工具呼叫，依序嘗試 openai/gpt-oss-120b、llama-3.3-70b-versatile、openai/gpt-oss-20b）或 Google Gemini Flash（`google-genai` SDK 的 function calling，依序嘗試 gemini-3.8 / 3.6 / 3.5 / 2.5 Flash）
+- **分工**：LLM 理解需求、選工具、填參數、解說；數字一律由 Python 工具計算
 - **工具**：calc_base_weight、estimate_time（Naismith）、estimate_energy（Pandolf）、plan_water、plan_food、check_load_safety
 
 ## 檔案
@@ -20,9 +20,9 @@
 | `trail_load_agent.ipynb` | Colab 筆記本（由 `build_notebook.py` 從下列模組產生） |
 | `trail/tools.py` | 6 個計算工具 |
 | `trail/planner.py` | 行程解析、計算模式、背包重量變化、Agent 檢核 |
-| `trail/agent.py` | Gemini Agent（系統提示詞、工具紀錄、檢核、修正、備援） |
+| `trail/agent.py` | LLM Agent：Gemini 與 Groq（系統提示詞、工具紀錄、檢核、修正、備援） |
 | `trail/ui.py` | Gradio 介面 |
-| `tests/` | 34 個自動測試，含「假 Gemini 伺服器」 |
+| `tests/` | 39 個自動測試，含「假 Gemini／Groq 伺服器」 |
 | `docs/sources.md` | 每個參數的來源 |
 | `docs/dev-log.md` | 開發與調整紀錄 |
 

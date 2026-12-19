@@ -40,3 +40,19 @@ def test_missing_model_name_falls_through_to_next():
     out = run_agent(yushan(), client=fake.client())
     assert out["model"] == "gemini-3.6-flash"
     assert any("不可用" in n for n in out["notes"])
+
+
+def test_busy_model_is_retried_then_succeeds():
+    waits = []
+    fake = FakeGemini("good", busy={"gemini-3.8-flash": 1})
+    out = run_agent(yushan(), client=fake.client(), sleep=waits.append)
+    assert out["model"] == "gemini-3.8-flash" and out["mode"].startswith("Agent 模式")
+    assert waits == [3] and any("暫時忙碌" in n for n in out["notes"])
+
+
+def test_model_busy_every_time_falls_through_to_next():
+    waits = []
+    fake = FakeGemini("good", busy={"gemini-3.8-flash": 99})
+    out = run_agent(yushan(), client=fake.client(), sleep=waits.append)
+    assert out["model"] == "gemini-3.6-flash" and out["mode"].startswith("Agent 模式")
+    assert waits == [3, 8] and any("一直忙碌" in n for n in out["notes"])

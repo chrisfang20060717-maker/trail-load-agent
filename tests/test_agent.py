@@ -1,5 +1,5 @@
 """用假的 Gemini 伺服器測試真正的 google-genai SDK 自動工具呼叫流程（不需要金鑰與網路）。"""
-from tests.fake_gemini import FakeGemini
+from tests.fake_gemini import FakeGemini, FakeGroq
 from trail.agent import log_as_text, run_agent
 from trail.planner import YUSHAN_GEAR, YUSHAN_SEGMENTS, Trip, parse_segments
 
@@ -81,3 +81,41 @@ def test_progress_callback_counts_tool_calls():
     steps = []
     out = run_agent(yushan(), client=FakeGemini("good").client(), on_step=lambda n, name: steps.append(n))
     assert steps == list(range(1, len(out["log"]) + 1))
+
+
+
+# ---------- Groq（OpenAI 相容格式）----------
+def test_groq_good_model_passes_checks():
+    out = run_agent(yushan(), client=FakeGroq("good").client(), provider="groq")
+    assert out["mode"].startswith("Agent 模式"), out["checks"]
+    assert out["provider"] == "Groq" and out["model"] == "openai/gpt-oss-120b"
+    assert [e["tool"] for e in out["log"]].count("estimate_time") == 4
+
+
+def test_groq_sloppy_model_is_caught_then_fixed():
+    out = run_agent(yushan(), client=FakeGroq("sloppy").client(), provider="groq")
+    assert any("檢核沒過" in n for n in out["notes"]) and out["mode"].startswith("Agent 模式")
+
+
+def test_groq_missing_or_busy_model_falls_through():
+    out = run_agent(yushan(), client=FakeGroq("good", missing_model="openai/gpt-oss-120b").client(), provider="groq")
+    assert out["model"] == "llama-3.3-70b-versatile"
+    out = run_agent(yushan(), client=FakeGroq("good", busy={"openai/gpt-oss-120b": 1}).client(retry=True), provider="groq")
+    assert out["model"] == "openai/gpt-oss-120b"
+
+
+def test_groq_bad_key_message_and_key_check():
+    from trail.agent import check_key
+    out = run_agent(yushan(), client=FakeGroq("good", fail_after=0, fail_code=400).client(), provider="groq")
+    assert "Groq 金鑰無效" in out["checks"][0][1] and "GROQ_API_KEY" in out["checks"][0][1]
+    assert check_key(client=FakeGroq("good").client(), provider="groq")["ok"]
+
+
+def test_tool_schemas_have_types_and_required():
+    from trail.agent import tool_schemas
+    from trail.tools import TOOLS
+    sch = {s["function"]["name"]: s["function"]["parameters"] for s in tool_schemas(TOOLS)}
+    assert sch["estimate_time"]["properties"]["distance_km"]["type"] == "number"
+    assert sch["estimate_time"]["properties"]["day"]["type"] == "integer"
+    assert "k" not in sch["estimate_time"]["required"] and "distance_km" in sch["estimate_time"]["required"]
+    assert sch["plan_food"]["properties"]["rest_hours"]["description"]

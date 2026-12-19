@@ -3,11 +3,33 @@ from __future__ import annotations
 
 import functools
 import json
+import time
 
 from .planner import Trip, assemble, carried_water, pack_at, run_plan, verify_log
 from .tools import TOOLS
 
 MODEL_CANDIDATES = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
+RETRY_WAITS = [3, 8]          # 模型暫時忙碌（503／429）時，同一個模型再試的等待秒數
+BUSY_WORDS = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded", "high demand")
+
+
+def _is_missing(e) -> bool:
+    s = str(e)
+    return "404" in s or "NOT_FOUND" in s or "not found" in s.lower()
+
+
+def _is_busy(e) -> bool:
+    s = str(e)
+    return any(w in s for w in BUSY_WORDS)
+
+
+def _fail_message(e) -> str:
+    if _is_busy(e):
+        return "Gemini 的每個模型都暫時忙碌（503／429），已改用計算模式。請過幾分鐘再按一次「開始規劃」。"
+    if _is_missing(e):
+        return "找不到可用的 Gemini 模型名稱，已改用計算模式。"
+    return f"呼叫 Gemini 失敗：{str(e)[:300]}"
+
 
 SYSTEM_PROMPT = """你是「山行配重官」，幫健行者規劃每天的時間、熱量、水、食物與背包重量。
 
@@ -78,7 +100,8 @@ def agent_result_from_log(trip: Trip, log: list, reference: dict) -> dict:
     return assemble(trip, base, times, energies, waters, w_carry, foods, packs, safety)
 
 
-def run_agent(trip: Trip, api_key: str = "", note: str = "", model: str = "", client=None, max_fix_rounds: int = 1) -> dict:
+def run_agent(trip: Trip, api_key: str = "", note: str = "", model: str = "", client=None, max_fix_rounds: int = 1,
+              sleep=time.sleep) -> dict:
     """執行 Agent。回傳 {mode, model, result, log, explanation, checks, notes}。"""
     from google import genai
     from google.genai import types
@@ -96,21 +119,31 @@ def run_agent(trip: Trip, api_key: str = "", note: str = "", model: str = "", cl
     candidates = [model] if model else MODEL_CANDIDATES
     chat, resp, used, last_err = None, None, None, None
     for m in candidates:
-        try:
-            chat = client.chats.create(model=m, config=config)
-            resp = chat.send_message(describe_trip(trip, note))
-            used = m
+        for attempt in range(len(RETRY_WAITS) + 1):
+            try:
+                chat = client.chats.create(model=m, config=config)
+                resp = chat.send_message(describe_trip(trip, note))
+                used = m
+                break
+            except Exception as e:
+                last_err = e
+                log.clear()
+                if _is_busy(e) and attempt < len(RETRY_WAITS):      # 暫時忙碌：等一下再試同一個模型
+                    notes.append(f"模型 {m} 暫時忙碌，{RETRY_WAITS[attempt]} 秒後重試")
+                    sleep(RETRY_WAITS[attempt])
+                    continue
+                break
+        if resp is not None:
             break
-        except Exception as e:                       # 模型名稱不存在就換下一個
-            last_err = e
-            log.clear()
-            if "404" in str(e) or "NOT_FOUND" in str(e) or "not found" in str(e).lower():
-                notes.append(f"模型 {m} 不可用，改試下一個")
-                continue
-            break
+        if _is_missing(last_err):
+            notes.append(f"模型 {m} 不可用，改試下一個")
+        elif _is_busy(last_err):
+            notes.append(f"模型 {m} 一直忙碌，改試下一個")
+        else:
+            break                                    # 金鑰錯誤等其他問題：換模型也沒用
     if resp is None:
         return {"mode": "計算模式（Agent 失敗）", "model": None, "result": reference, "log": [],
-                "explanation": "", "checks": [(False, f"呼叫 Gemini 失敗：{last_err}")], "notes": notes}
+                "explanation": "", "checks": [(False, _fail_message(last_err))], "notes": notes}
 
     explanation = resp.text or ""
     checks = verify_log(trip, log, reference, explanation)
@@ -119,8 +152,12 @@ def run_agent(trip: Trip, api_key: str = "", note: str = "", model: str = "", cl
         if not problems:
             break
         notes.append(f"第 {r + 1} 次檢核沒過，請 Agent 修正：" + "；".join(problems))
-        resp = chat.send_message("程式檢核發現以下問題，請補呼叫或重新呼叫工具修正，然後重寫完整解說：\n- "
-                                 + "\n- ".join(problems))
+        try:
+            resp = chat.send_message("程式檢核發現以下問題，請補呼叫或重新呼叫工具修正，然後重寫完整解說：\n- "
+                                     + "\n- ".join(problems))
+        except Exception as e:                       # 修正途中 Gemini 失敗：保留原本的檢核結果
+            notes.append(f"請 Agent 修正時呼叫失敗：{str(e)[:120]}")
+            break
         explanation = resp.text or ""
         checks = verify_log(trip, log, reference, explanation)
 

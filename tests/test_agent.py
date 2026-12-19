@@ -42,17 +42,42 @@ def test_missing_model_name_falls_through_to_next():
     assert any("不可用" in n for n in out["notes"])
 
 
-def test_busy_model_is_retried_then_succeeds():
-    waits = []
+
+def test_busy_once_is_retried_by_sdk_on_same_model():
     fake = FakeGemini("good", busy={"gemini-3.8-flash": 1})
-    out = run_agent(yushan(), client=fake.client(), sleep=waits.append)
+    out = run_agent(yushan(), client=fake.client(retry=True))
     assert out["model"] == "gemini-3.8-flash" and out["mode"].startswith("Agent 模式")
-    assert waits == [3] and any("暫時忙碌" in n for n in out["notes"])
 
 
 def test_model_busy_every_time_falls_through_to_next():
-    waits = []
     fake = FakeGemini("good", busy={"gemini-3.8-flash": 99})
-    out = run_agent(yushan(), client=fake.client(), sleep=waits.append)
+    out = run_agent(yushan(), client=fake.client(retry=True))
     assert out["model"] == "gemini-3.6-flash" and out["mode"].startswith("Agent 模式")
-    assert waits == [3, 8] and any("一直忙碌" in n for n in out["notes"])
+    assert any("忙碌，改試下一個" in n for n in out["notes"])
+
+
+def test_failure_in_the_middle_does_not_restart_with_other_models():
+    fake = FakeGemini("good", fail_after=5, fail_code=429)
+    out = run_agent(yushan(), client=fake.client(retry=True))
+    assert out["mode"].startswith("計算模式") and out["result"]["rows"]
+    assert "免費額度" in out["checks"][0][1]
+    assert fake.requests <= 5 + 3                  # 失敗後只在同一個請求上重試，不會整段重來
+
+
+def test_invalid_key_gives_clear_message():
+    fake = FakeGemini("good", fail_after=0, fail_code=400)
+    out = run_agent(yushan(), client=fake.client())
+    assert "金鑰無效" in out["checks"][0][1]
+
+
+def test_check_key_reports_ok_and_bad_key():
+    from trail.agent import check_key
+    assert check_key(client=FakeGemini("good").client())["ok"]
+    bad = check_key(client=FakeGemini("good", fail_after=0, fail_code=400).client())
+    assert not bad["ok"] and "金鑰無效" in bad["message"]
+
+
+def test_progress_callback_counts_tool_calls():
+    steps = []
+    out = run_agent(yushan(), client=FakeGemini("good").client(), on_step=lambda n, name: steps.append(n))
+    assert steps == list(range(1, len(out["log"]) + 1))

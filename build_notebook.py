@@ -25,24 +25,31 @@ cells = [
 
 輸入路線里程、爬升、天數、體重和裝備清單，Agent 會算出每天要帶多少水、多少食物，並在背包太重時發出警示。
 
-- **模型**：Google Gemini（Flash 系列，透過 `google-genai` SDK 的 function calling）
-- **分工**：Gemini 負責理解需求、決定呼叫哪個工具、用白話解說；精確的數字一律交給 6 個 Python 工具計算
-- **防呆**：程式會檢核 Gemini 有沒有漏呼叫工具、數字有沒有在工具之間接對；沒通過就請它修正，再不行就改用固定流程的結果
+- **模型**：可選 Groq（`openai/gpt-oss-120b` 等開源模型）或 Google Gemini（Flash 系列），都透過 function calling 使用工具
+- **分工**：LLM 負責理解需求、決定呼叫哪個工具、用白話解說；精確的數字一律交給 6 個 Python 工具計算
+- **防呆**：程式會檢核 LLM 有沒有漏呼叫工具、數字有沒有在工具之間接對；沒通過就請它修正，再不行就改用固定流程的結果
 - **原始碼與測試**：https://github.com/{REPO}
 
-**使用方式**：依序執行每一格。Agent 模式需要 Gemini API 金鑰（左側 🔑「密鑰」新增 `GEMINI_API_KEY`，並開啟筆記本存取權）。沒有金鑰也能用「計算模式」。
+**使用方式**：依序執行每一格。Agent 模式需要 API 金鑰：左側 🔑「密鑰」新增 `GROQ_API_KEY` 或 `GEMINI_API_KEY`（有一個就可以），並開啟筆記本存取權。沒有金鑰也能用「計算模式」。
 """),
     md("## 1. 安裝套件"),
-    code("!pip install -q google-genai==3.9.0 gradio==6.33.0\n!mkdir -p trail"),
-    md("## 2. 讀取 Gemini API 金鑰\n到 [Google AI Studio](https://aistudio.google.com/apikey) 建立金鑰，存在 Colab 的「密鑰」裡，名稱 `GEMINI_API_KEY`。"),
+    code("!pip install -q google-genai==3.9.0 groq gradio==6.33.0\n!mkdir -p trail"),
+    md("## 2. 讀取 API 金鑰\n"
+       "- Groq：到 [GroqCloud](https://console.groq.com/keys) 建立金鑰，存在 Colab「密鑰」，名稱 `GROQ_API_KEY`\n"
+       "- Gemini：到 [Google AI Studio](https://aistudio.google.com/apikey) 建立金鑰，名稱 `GEMINI_API_KEY`\n\n"
+       "兩個都有時預設用 Groq；想改用 Gemini，把下面的 `PROVIDER` 改成 `\"gemini\"`。"),
     code("""
-try:
-    from google.colab import userdata
-    GEMINI_API_KEY = userdata.get("GEMINI_API_KEY")
-except Exception:
-    import getpass
-    GEMINI_API_KEY = getpass.getpass("請貼上 Gemini API 金鑰（直接按 Enter 只用計算模式）：")
-print("已讀到金鑰" if GEMINI_API_KEY else "沒有金鑰：只能用計算模式")
+KEYS = {}
+for provider, name in [("groq", "GROQ_API_KEY"), ("gemini", "GEMINI_API_KEY")]:
+    try:
+        from google.colab import userdata
+        KEYS[provider] = (userdata.get(name) or "").strip()
+    except Exception:
+        KEYS[provider] = ""
+PROVIDER = "groq" if KEYS["groq"] else "gemini"
+for p, k in KEYS.items():
+    print(f"{p}：", "已讀到金鑰" if k else "沒有金鑰")
+print("Agent 模式預設使用：", PROVIDER if KEYS[PROVIDER] else "（沒有金鑰，只能用計算模式）")
 """),
     md("""
 ## 3. 六個計算工具（`trail/tools.py`）
@@ -59,18 +66,20 @@ print("已讀到金鑰" if GEMINI_API_KEY else "沒有金鑰：只能用計算�
     module_cell("trail/tools.py"),
     md("## 4. 行程、固定流程（計算模式）與檢核（`trail/planner.py`）"),
     module_cell("trail/planner.py"),
-    md("## 5. Gemini Agent（`trail/agent.py`）\n系統提示詞規定「數字一律用工具」；SDK 自動執行 Gemini 選的工具，每次呼叫都會被記錄下來給程式檢核。"),
+    md("## 5. LLM Agent（`trail/agent.py`）\n系統提示詞規定「數字一律用工具」；LLM 選的工具由程式執行，每次呼叫都會被記錄下來給程式檢核。"
+       "Gemini 用 SDK 的自動工具呼叫，Groq 用 OpenAI 相容格式的工具呼叫迴圈（`GroqChat`）。"),
     module_cell("trail/agent.py"),
     md("## 6. Gradio 介面（`trail/ui.py`）"),
     module_cell("trail/ui.py"),
     code("open('trail/__init__.py', 'w').close()"),
-    md("### 先測試 Gemini 金鑰（幾秒內完成）\n只送一個很小的請求。不能用時會說明原因：金鑰錯誤、免費額度用完，或模型忙碌。"),
+    md("### 先測試金鑰（幾秒內完成）\n只送一個很小的請求。不能用時會說明原因：金鑰錯誤、免費額度用完，或模型忙碌。"),
     code("""
 from trail.agent import check_key
-if GEMINI_API_KEY:
-    r = check_key(GEMINI_API_KEY)
-    print(("✅ " if r["ok"] else "❌ ") + r["message"], f"（{r['seconds']} 秒）")
-else:
+for p, k in KEYS.items():
+    if k:
+        r = check_key(k, provider=p)
+        print(("✅ " if r["ok"] else "❌ ") + r["message"], f"（{r['seconds']} 秒）")
+if not any(KEYS.values()):
     print("沒有金鑰：只能用計算模式")
 """),
     md("## 7. 驗證：重現提案的手算（玉山第 1 天）\n提案條件：8.5 km、爬升 800 m、體重 65 kg、背 10.7 kg、k = 1.5、η = 1.2 → 手算 4.5 h、1,149 kcal。"),
@@ -110,24 +119,24 @@ print("\\n三天行程每段出發背包：", [p["total"] for p in r3["packs"]],
 bad, errs = parse_segments("1,A,abc,100\\n1,B,5\\n3,C,5,100")
 print("\\n錯誤輸入會被指出：", *errs, sep="\\n  ")
 """),
-    md("## 10. Agent 模式：讓 Gemini 自己選工具\n下面會印出 Gemini 呼叫了哪些工具、程式檢核結果，以及它的白話解說。"),
+    md("## 10. Agent 模式：讓 LLM 自己選工具\n下面會印出 LLM 呼叫了哪些工具、程式檢核結果，以及它的白話解說。"),
     code("""
 from trail.agent import run_agent, log_as_text
-if not GEMINI_API_KEY:
-    print("沒有金鑰：跳過 Agent 模式（在「密鑰」設定 GEMINI_API_KEY 後重新執行第 2 格和這一格）")
+if not KEYS[PROVIDER]:
+    print("沒有金鑰：跳過 Agent 模式（在「密鑰」設定 GROQ_API_KEY 或 GEMINI_API_KEY 後重新執行第 2 格和這一格）")
 else:
-    out = run_agent(trip, api_key=GEMINI_API_KEY, note="第二天想輕裝攻頂，再回排雲拿大背包下山",
+    out = run_agent(trip, api_key=KEYS[PROVIDER], provider=PROVIDER, note="第二天想輕裝攻頂，再回排雲拿大背包下山",
                     on_step=lambda n, name: print(f"  第 {n} 次工具呼叫：{name}", flush=True))
-    print("執行方式：", out["mode"], "｜模型：", out["model"])
+    print("執行方式：", out["mode"], "｜模型：", out["provider"], out["model"])
     print("\\n【Agent 呼叫的工具】\\n" + log_as_text(out["log"]))
     print("\\n【程式檢核】"); [print(("✅ " if ok else "❌ ") + m) for ok, m in out["checks"]]
     for n in out["notes"]: print("・", n)
-    print("\\n【Gemini 解說】\\n" + out["explanation"])
+    print("\\n【LLM 解說】\\n" + out["explanation"])
 """),
     md("## 11. 開啟網頁介面\n執行後會出現一個 `gradio.live` 公開網址（72 小時有效），也可以直接在下方操作。"),
     code("""
 from trail.ui import build_ui
-demo, css = build_ui(default_key=GEMINI_API_KEY or "")
+demo, css = build_ui(default_keys=KEYS)
 demo.launch(share=True, css=css, debug=False)
 """),
 ]
